@@ -68,6 +68,44 @@ class TeacherServiceTests(unittest.TestCase):
         self.assertIn("expand%5B%5D=inferenceProviderMapping", call.call_args.args[0])
         self.assertIn("inference_provider=all", call.call_args.args[0])
 
+    def test_text_generation_query_uses_pipeline_tag_not_model_name_search(self):
+        with patch.object(hf_teacher, "_http_json", return_value=([], {})) as call:
+            hf_teacher._discover_kind("models", "text-generation", 5)
+        url = call.call_args.args[0]
+        self.assertIn("pipeline_tag=text-generation", url)
+        self.assertNotIn("search=text-generation", url)
+        self.assertIn("inference_provider=all", url)
+
+    def test_task_filtered_models_are_router_checked_without_hub_provider_mapping(self):
+        metadata = [{
+            "id": "acme/chat-model",
+            "tags": ["text-generation"],
+            "downloads": 12,
+            "likes": 1,
+            "pipeline_tag": "text-generation",
+            "inferenceProviderMapping": {},
+        }]
+        router_models = [{
+            "id": "acme/chat-model",
+            "providers": [{"provider": "provider-a", "status": "live", "is_free": True}],
+        }]
+        with patch.dict(os.environ, {"HF_TOKEN": "test-router-token"}), \
+             patch.object(hf_teacher, "_discover_kind", return_value=(metadata, None)) as discovery, \
+             patch.object(hf_teacher, "_discover_router_models", return_value=router_models) as router:
+            result = hf_teacher.discover(query="text-generation", limit=5, source="models")
+        discovery.assert_called_once_with("models", "text-generation", 5, None, None)
+        router.assert_called_once_with("text-generation", 5, model_ids=["acme/chat-model"])
+        self.assertEqual(result["task_filter"], "text-generation")
+        self.assertEqual(result["router_lookup_status"], "checked")
+        self.assertEqual(result["router_models_found"], 1)
+
+    def test_explicit_task_filter_preserves_keyword_search(self):
+        with patch.object(hf_teacher, "_http_json", return_value=([], {})) as call:
+            hf_teacher._discover_kind("models", "finance", 5, task="text-generation")
+        url = call.call_args.args[0]
+        self.assertIn("search=finance", url)
+        self.assertIn("pipeline_tag=text-generation", url)
+
     def test_model_metadata_is_capped_at_20_without_card_data_expansion(self):
         with patch.object(hf_teacher, "_http_json", return_value=([], {})) as call:
             hf_teacher._discover_kind("models", "example", 100)
