@@ -210,6 +210,7 @@ class TeacherServiceTests(unittest.TestCase):
                     "vision",
                     17,
                     "cursor-" + source,
+                    None,
                 )
 
     def test_ask_rejects_missing_remote_provider_identity(self):
