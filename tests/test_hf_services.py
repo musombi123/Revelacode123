@@ -43,7 +43,8 @@ class TeacherServiceTests(unittest.TestCase):
                 "is_free": False,
             }],
         }]
-        with patch.object(hf_teacher, "_http_json", return_value=(metadata, {})) as call, \
+        with patch.dict(os.environ, {"HF_TOKEN": "test-router-token"}), \
+             patch.object(hf_teacher, "_http_json", return_value=(metadata, {})) as call, \
              patch.object(hf_teacher, "_discover_router_models", return_value=router_models) as router_lookup:
             result = hf_teacher.discover(query="example", limit=3, source="models", cursor=None)
         router_lookup.assert_called_once_with(
@@ -92,7 +93,7 @@ class TeacherServiceTests(unittest.TestCase):
         with patch.dict(os.environ, {"HF_TOKEN": "test-router-token"}), \
              patch.object(hf_teacher, "_discover_kind", return_value=(metadata, None)) as discovery, \
              patch.object(hf_teacher, "_discover_router_models", return_value=router_models) as router:
-            result = hf_teacher.discover(query="text-generation", limit=5, source="models")
+            result = hf_teacher.discover(query="text-generation", limit=5, source="models", cursor=None)
         discovery.assert_called_once_with("models", "text-generation", 5, None, None)
         router.assert_called_once_with("text-generation", 5, model_ids=["acme/chat-model"])
         self.assertEqual(result["task_filter"], "text-generation")
