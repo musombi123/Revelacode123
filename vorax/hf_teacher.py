@@ -172,6 +172,14 @@ def _normalise_discovery_task(value: str | None) -> str | None:
     raise HTTPException(422, "task must be a valid Hugging Face pipeline_tag")
 
 
+def _infer_task_from_query(query: str) -> str | None:
+    """Infer only exact known task phrases; ordinary multiword queries stay free text."""
+    if not isinstance(query, str):
+        return None
+    candidate = query.strip().casefold().replace("_", "-")
+    return _TASK_ALIASES.get(candidate)
+
+
 def _discover_kind(
     kind: str,
     query: str,
@@ -183,7 +191,7 @@ def _discover_kind(
     if kind not in {"models", "spaces", "datasets"}:
         raise HTTPException(422, "source must be models, spaces, datasets, or all")
     explicit_task = _normalise_discovery_task(task)
-    inferred_task = _normalise_discovery_task(query) if kind == "models" and not explicit_task else None
+    inferred_task = _infer_task_from_query(query) if kind == "models" and not explicit_task else None
     task_filter = explicit_task or inferred_task
     search_query = query.strip() if explicit_task or not inferred_task else ""
     params = [("limit", str(limit))]
@@ -401,7 +409,7 @@ def discover(
         "resources_found": len(resources),
         "next_cursor": cursors.get(source) if source != "all" else cursors.get("models"),
         "next_cursors": cursors,
-        "task_filter": requested_task or _normalise_discovery_task(query),
+        "task_filter": requested_task or _infer_task_from_query(query),
         "router_lookup_status": router_lookup_status,
         "weights_downloaded": False,
         "local_model_loaded": False,
