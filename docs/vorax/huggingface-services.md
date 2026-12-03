@@ -33,7 +33,7 @@ Routes:
 | Route | Behavior |
 |---|---|
 | **GET /health** | 200 with service=teacher, configuration booleans, weights_downloaded=false, local_model_loaded=false, kaggle_t4_used=false |
-| **GET /teacher/discover?query=X&limit=N&source=all** | Metadata for Hub models, Spaces and Datasets plus the Hugging Face Inference Providers router catalogue: IDs, tags, descriptions, downloads, likes, pipeline/library/SDK data and live provider mappings |
+| **GET /teacher/discover?query=X&task=Y&limit=N&source=all** | Metadata for Hub models, Spaces and Datasets plus the Hugging Face Inference Providers router catalogue: IDs, tags, descriptions, downloads, likes, pipeline/library/SDK data and live provider mappings |
 | **POST /teacher/ask** | Authenticated remote chat completion through Hugging Face Inference Providers |
 
 Example request fields: prompt and model_id, for example owner/model:provider. The ask route requires x-child-id and x-child-key. Kaggle can consult several discovered models in one learning pass. Each response and service log includes model ID and the provider confirmed by the Inference Provider response header; if the provider header is absent or differs from the pinned provider, Teacher rejects the response. Signed provenance records remote inference, kaggle_t4_used=false and weights_downloaded=false. There is no local model runtime or weight cache. The inference call is explicit; deployment health checks do not consume inference quota.

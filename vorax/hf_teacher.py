@@ -148,17 +148,62 @@ def _metadata_item(item: dict, source_type: str) -> dict | None:
         "sdk": item.get("sdk"),
         "providers": providers,
     }
-def _discover_kind(kind: str, query: str, limit: int, cursor: str | None = None):
+_TASK_ALIASES = {
+    "chat": "text-generation",
+    "chatbot": "text-generation",
+    "chat-completion": "text-generation",
+    "conversational": "text-generation",
+    "text generation": "text-generation",
+    "text-generation": "text-generation",
+    "text-generation-models": "text-generation",
+}
+
+
+def _normalise_discovery_task(value: str | None) -> str | None:
+    """Normalise a task label without mistaking arbitrary search terms for tasks."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    candidate = value.strip().casefold().replace("_", "-")
+    alias = _TASK_ALIASES.get(candidate)
+    if alias:
+        return alias
+    if re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", candidate):
+        return candidate
+    raise HTTPException(422, "task must be a valid Hugging Face pipeline_tag")
+
+
+def _infer_task_from_query(query: str) -> str | None:
+    """Infer only exact known task phrases; ordinary multiword queries stay free text."""
+    if not isinstance(query, str):
+        return None
+    candidate = query.strip().casefold().replace("_", "-")
+    return _TASK_ALIASES.get(candidate)
+
+
+def _discover_kind(
+    kind: str,
+    query: str,
+    limit: int,
+    cursor: str | None = None,
+    task: str | None = None,
+):
     limit = min(max(int(limit), 1), 20)
     if kind not in {"models", "spaces", "datasets"}:
         raise HTTPException(422, "source must be models, spaces, datasets, or all")
+    explicit_task = _normalise_discovery_task(task)
+    inferred_task = _infer_task_from_query(query) if kind == "models" and not explicit_task else None
+    task_filter = explicit_task or inferred_task
+    search_query = query.strip() if explicit_task or not inferred_task else ""
     params = [("limit", str(limit))]
-    if query.strip():
-        params.append(("search", query.strip()))
+    if search_query:
+        params.append(("search", search_query))
     if cursor:
         params.append(("cursor", cursor))
     if kind == "models":
-        # Search all models exposed by at least one remote Inference Provider.
+        # Use the Hub's task filter for task labels; free-text search is reserved
+        # for actual keywords. Keep provider metadata bounded to this result page.
+        if task_filter:
+            params.append(("pipeline_tag", task_filter))
         params.extend([
             ("inference_provider", "all"),
             ("sort", "downloads"),
@@ -284,9 +329,11 @@ def discover(
     limit: int = Query(default=20, ge=1, le=20),
     source: str = Query(default="all", pattern="^(models|spaces|datasets|all)$"),
     cursor: str | None = Query(default=None, max_length=2000),
+    task: str | None = Query(default=None, max_length=64),
 ):
-    """Discover Hub model/service/data metadata only. No file, config or weight is downloaded."""
+    """Discover Hub metadata; task labels use pipeline_tag, not model-name search."""
     limit = min(max(int(limit), 1), 20)
+    requested_task = _normalise_discovery_task(task)
     kinds = ("models", "spaces", "datasets") if source == "all" else (source,)
     found = {}
     cursors = {}
@@ -299,6 +346,7 @@ def discover(
                     query,
                     limit,
                     cursor if source == kind else None,
+                    requested_task if kind == "models" else None,
                 )
                 for kind in kinds
             }
@@ -311,26 +359,35 @@ def discover(
 
     models = list(found.get("models", []))
     resources = [item for kind in kinds for item in found.get(kind, [])]
-    # Hub model metadata supplies the bounded candidate IDs. Enrich only
-    # models advertising a conversational provider mapping, including on
-    # later cursor pages, instead of fetching the unbounded global router list.
+    # A task-filtered text-generation page is already a bounded candidate set.
+    # Check those IDs directly with the router even if Hub's expanded provider
+    # mapping is absent; metadata omissions must not silently suppress lookup.
     chat_model_ids = [
         item["id"]
         for item in models
         if isinstance(item, dict)
-        and isinstance(item.get("providers"), list)
-        and any(
-            isinstance(provider, dict)
-            and str(provider.get("task") or "").casefold()
-            in {"conversational", "text-generation"}
-            and str(provider.get("status") or "").casefold() == "live"
-            for provider in item["providers"]
+        and isinstance(item.get("id"), str)
+        and (
+            str(item.get("pipeline_tag") or "").casefold() in {"text-generation", "conversational"}
+            or any(
+                isinstance(provider, dict)
+                and str(provider.get("task") or "").casefold()
+                in {"conversational", "text-generation"}
+                and str(provider.get("status") or "").casefold() == "live"
+                for provider in (item.get("providers") or [])
+            )
         )
     ]
-    router_models = (
-        _discover_router_models(query, min(limit, 20), model_ids=chat_model_ids)
-        if "models" in kinds and chat_model_ids else []
-    )
+    router_lookup_status = "not_applicable"
+    router_models = []
+    if "models" in kinds and chat_model_ids:
+        if os.getenv("HF_TOKEN", "").strip():
+            router_models = _discover_router_models(query, min(limit, 20), model_ids=chat_model_ids)
+            router_lookup_status = "checked"
+        else:
+            # Discovery remains useful without router credentials; never report
+            # provider availability as verified when the lookup was skipped.
+            router_lookup_status = "skipped_missing_hf_token"
     by_id = {item["id"]: item for item in models if isinstance(item, dict) and item.get("id")}
     for model in router_models:
         existing = by_id.get(model["id"])
@@ -352,6 +409,8 @@ def discover(
         "resources_found": len(resources),
         "next_cursor": cursors.get(source) if source != "all" else cursors.get("models"),
         "next_cursors": cursors,
+        "task_filter": requested_task or _infer_task_from_query(query),
+        "router_lookup_status": router_lookup_status,
         "weights_downloaded": False,
         "local_model_loaded": False,
     }
