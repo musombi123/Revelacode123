@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 import time
 import urllib.error
@@ -88,6 +89,38 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+
+def _safe_http_error_detail(exc: urllib.error.HTTPError) -> str | None:
+    """Extract a small, credential-safe explanation from a remote HTTP error."""
+    try:
+        raw = exc.read(2048).decode("utf-8", errors="replace").strip()
+    except Exception:
+        return None
+    if not raw:
+        return None
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError:
+        detail = raw
+    else:
+        if isinstance(payload, dict):
+            value = payload.get("detail", payload.get("message", payload.get("error")))
+            if isinstance(value, dict):
+                value = value.get("reason") or value.get("message") or value.get("status")
+            detail = str(value) if value is not None else ""
+        else:
+            detail = ""
+    detail = re.sub(r"(?i)bearer\s+[^\s,;]+", "Bearer [REDACTED]", detail)
+    detail = re.sub(
+        r"(?i)(x-child-key|api[_ -]?key|password|secret|token)(\s*[:=]\s*)[^\s,;]+",
+        r"\1\2[REDACTED]",
+        detail,
+    )
+    detail = re.sub(r"(?<![A-Za-z0-9])[A-Za-z0-9_-]{40,}(?![A-Za-z0-9])", "[REDACTED]", detail)
+    detail = " ".join(detail.split())
+    return detail[:240] or None
+
+
 def request_json(
     url: str,
     *,
@@ -157,7 +190,11 @@ def request_json(
             raise
         except urllib.error.HTTPError as exc:
             status = int(exc.code)
-            last_error = NetworkError(f"Remote service returned HTTP {status}")
+            detail = _safe_http_error_detail(exc)
+            message = f"Remote service returned HTTP {status}"
+            if detail:
+                message += f": {detail}"
+            last_error = NetworkError(message)
             retryable = status in {408, 425, 429} or status >= 500
             if breaker:
                 # A normal 4xx response still proves the peer is reachable. Count

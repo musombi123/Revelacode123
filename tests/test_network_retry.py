@@ -93,6 +93,27 @@ class NetworkRetryTests(unittest.TestCase):
         self.assertEqual(breaker.snapshot()["failures_in_window"], 0)
         self.assertFalse(breaker.snapshot()["open"])
 
+    def test_http_error_includes_safe_server_detail_without_credentials(self):
+        breaker = CircuitBreaker()
+        body = json.dumps({
+            "detail": "Authenticated VORAX Child required; x-child-key=super-secret-value"
+        }).encode("utf-8")
+
+        def forbidden(request, timeout):
+            raise urllib.error.HTTPError(
+                request.full_url, 403, "forbidden", {}, __import__("io").BytesIO(body)
+            )
+
+        with self.assertRaisesRegex(NetworkError, "HTTP 403: Authenticated VORAX Child required") as caught:
+            request_json(
+                "https://example.test/vorax/cycle/pending",
+                breaker=breaker,
+                attempts=1,
+                opener=forbidden,
+            )
+        self.assertNotIn("super-secret-value", str(caught.exception))
+        self.assertEqual(breaker.snapshot()["failures_in_window"], 0)
+
     def test_retryable_server_error_counts_toward_the_circuit(self):
         breaker = CircuitBreaker()
         def unavailable(request, timeout):
