@@ -497,9 +497,21 @@ def main() -> int:
 
         manifest = response.get("manifest") or {}
         cycle_status = response.get("status") or manifest.get("status")
+        teacher_peer = response.get("teacher_peer") or {}
+        assignments = manifest.get("hunter_assignments") or []
+        assignment_states = ",".join(
+            f"{item.get('hunter_id')}:{item.get('status')}:attempt-{item.get('attempt', 0)}"
+            for item in assignments
+            if isinstance(item, dict)
+        ) or "none"
         print(
             f"cycle={cycle_id} status={cycle_status} issue={issue_state} "
-            f"curriculum_task={(manifest.get('curriculum_task') or {}).get('id')}"
+            f"curriculum_task={(manifest.get('curriculum_task') or {}).get('id')} "
+            f"retry_count={manifest.get('retry_count', 0)} "
+            f"retry_after={manifest.get('retry_after') or 'none'} "
+            f"teacher_live={teacher_peer.get('live')} "
+            f"teacher_status={teacher_peer.get('status', 'unknown')} "
+            f"hunter_assignments=[{assignment_states}]"
         )
         if cycle_status in {"paused_teacher", "retry_scheduled", "complete", "failed"}:
             # Other older cycles can still contain due retries, so query the queue
@@ -513,6 +525,12 @@ def main() -> int:
         queued = queue.get("queued_hunters", [])
         if not isinstance(queued, list):
             raise SystemExit("Runtime returned an invalid queued-hunter list")
+        print(
+            f"runtime_queue pending_reports={queue.get('pending_count', 0)} "
+            f"queued_hunters={queue.get('queued_count', len(queued))} "
+            f"reconcile_cycles={queue.get('reconcile_count', 0)} "
+            f"vault_source={queue.get('vault_source', 'unknown')}"
+        )
         # Recover retries before new work, and never launch more than the three
         # configured Hunter slices in one coordinator run.
         queued = sorted(
