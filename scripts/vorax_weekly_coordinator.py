@@ -32,11 +32,26 @@ DEFAULT_RUNTIME = "https://musombi-vorax-runtime-service.hf.space"
 HUNTER_TIMEOUT_SECONDS = 7200
 KAGGLE_PUSH_TIMEOUT_SECONDS = 180
 
-def _error_summary(exc: Exception) -> str:
-    """Return useful network diagnostics without ever printing request headers."""
-    if isinstance(exc, NetworkError):
-        return str(exc)[:300]
-    return type(exc).__name__
+def _safe_diagnostic_text(value: object, *, secrets: tuple[str, ...] = ()) -> str:
+    """Return bounded subprocess diagnostics with credentials and token-like values redacted."""
+    detail = str(value or "")
+    for secret in secrets:
+        if secret:
+            detail = detail.replace(secret, "[REDACTED]")
+    detail = re.sub(r"(?i)bearer\\s+[^\\s,;]+", "Bearer [REDACTED]", detail)
+    detail = re.sub(
+        r"(?i)(x-child-key|api[_ -]?key|password|secret|token)(\\s*[:=]\\s*)[^\\s,;]+",
+        r"\\1\\2[REDACTED]",
+        detail,
+    )
+    detail = re.sub(r"(?<![A-Za-z0-9])[A-Za-z0-9_-]{40,}(?![A-Za-z0-9])", "[REDACTED]", detail)
+    return " ".join(detail.split())[-500:]
+
+
+def _error_summary(exc: Exception, *, secrets: tuple[str, ...] = ()) -> str:
+    """Keep useful exception details while preventing credentials from entering logs."""
+    detail = _safe_diagnostic_text(exc, secrets=secrets)
+    return detail or type(exc).__name__
 
 
 
@@ -316,6 +331,7 @@ def dispatch_hunter(
     hunter_id = assignment["hunter_id"]
     discovery_slice = assignment["discovery_slice"]
     attempt = int(assignment.get("attempt", 0))
+    stage = "runtime_mark_running"
     try:
         _runtime_request(
             runtime_url,
@@ -328,6 +344,7 @@ def dispatch_hunter(
                 "status": "running",
             },
         )
+        stage = "prepare_kernel"
         folder = _make_kernel_folder(
             temporary_root,
             connector_path,
@@ -336,6 +353,7 @@ def dispatch_hunter(
             assignment,
             curriculum_task,
         )
+        stage = "kaggle_kernel_push"
         environment = os.environ.copy()
         environment["KAGGLE_USERNAME"] = username
         command = [
@@ -352,11 +370,22 @@ def dispatch_hunter(
             env=environment,
         )
         if result.returncode != 0:
-            detail = (result.stderr or result.stdout or "Kaggle CLI push failed")[-500:]
-            raise RuntimeError(detail)
+            detail = _safe_diagnostic_text(
+                result.stderr or result.stdout or "Kaggle CLI push failed",
+                secrets=(
+                    os.getenv("KAGGLE_API_TOKEN", ""),
+                    os.getenv("VORAX_KAGGLE_CHILD_API_KEY", ""),
+                    os.getenv("GITHUB_TOKEN", ""),
+                ),
+            )
+            raise RuntimeError(
+                f"Kaggle CLI push exited with code {result.returncode}: "
+                + (detail or "No diagnostic output was returned")
+            )
         print(f"launched hunter={hunter_id} slice={discovery_slice} attempt={attempt}")
         return True
     except Exception as exc:
+        failed_stage = stage
         try:
             _runtime_request(
                 runtime_url,
@@ -367,12 +396,23 @@ def dispatch_hunter(
                     "hunter_id": hunter_id,
                     "attempt": attempt,
                     "status": "failed",
-                    "reason": type(exc).__name__,
+                    "reason": f"{failed_stage}:{type(exc).__name__}",
                 },
             )
         except Exception as status_exc:
             print("hunter_failure_status_delivery_pending=" + _error_summary(status_exc))
-        print("hunter_dispatch_failed=" + hunter_id + " reason=" + _error_summary(exc))
+        safe_secrets = (
+            child_key,
+            os.getenv("KAGGLE_API_TOKEN", ""),
+            os.getenv("VORAX_KAGGLE_CHILD_API_KEY", ""),
+            os.getenv("GITHUB_TOKEN", ""),
+        )
+        print(
+            "hunter_dispatch_failed=" + hunter_id
+            + " stage=" + failed_stage
+            + " error_type=" + type(exc).__name__
+            + " detail=" + _error_summary(exc, secrets=safe_secrets)
+        )
         return False
 
 
