@@ -110,10 +110,10 @@ def _safe_http_error_detail(exc: urllib.error.HTTPError) -> str | None:
             detail = str(value) if value is not None else ""
         else:
             detail = ""
-    detail = re.sub(r"(?i)bearer\\s+[^\\s,;]+", "Bearer [REDACTED]", detail)
+    detail = re.sub(r"(?i)bearer\s+[^\s,;]+", "Bearer [REDACTED]", detail)
     detail = re.sub(
-        r"(?i)(x-child-key|api[_ -]?key|password|secret|token)(\\s*[:=]\\s*)[^\\s,;]+",
-        r"\\1\\2[REDACTED]",
+        r"(?i)(x-child-key|api[_ -]?key|password|secret|token)(\s*[:=]\s*)[^\s,;]+",
+        r"\1\2[REDACTED]",
         detail,
     )
     detail = re.sub(r"(?<![A-Za-z0-9])[A-Za-z0-9_-]{40,}(?![A-Za-z0-9])", "[REDACTED]", detail)
