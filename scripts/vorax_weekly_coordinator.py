@@ -38,10 +38,10 @@ def _safe_diagnostic_text(value: object, *, secrets: tuple[str, ...] = ()) -> st
     for secret in secrets:
         if secret:
             detail = detail.replace(secret, "[REDACTED]")
-    detail = re.sub(r"(?i)bearer\\s+[^\\s,;]+", "Bearer [REDACTED]", detail)
+    detail = re.sub(r"(?i)bearer\s+[^\s,;]+, "Bearer [REDACTED]", detail)
     detail = re.sub(
-        r"(?i)(x-child-key|api[_ -]?key|password|secret|token)(\\s*[:=]\\s*)[^\\s,;]+",
-        r"\\1\\2[REDACTED]",
+        r"(?i)(x-child-key|api[_ -]?key|password|secret|token)(\s*[:=]\s*)[^\s,;]+,
+        r"\1\2[REDACTED]",
         detail,
     )
     detail = re.sub(r"(?<![A-Za-z0-9])[A-Za-z0-9_-]{40,}(?![A-Za-z0-9])", "[REDACTED]", detail)
