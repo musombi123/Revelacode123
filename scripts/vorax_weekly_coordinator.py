@@ -32,6 +32,13 @@ DEFAULT_RUNTIME = "https://musombi-vorax-runtime-service.hf.space"
 HUNTER_TIMEOUT_SECONDS = 7200
 KAGGLE_PUSH_TIMEOUT_SECONDS = 180
 
+def _error_summary(exc: Exception) -> str:
+    """Return useful network diagnostics without ever printing request headers."""
+    if isinstance(exc, NetworkError):
+        return str(exc)[:300]
+    return type(exc).__name__
+
+
 
 def _headers(token: str) -> dict:
     return {
@@ -120,8 +127,7 @@ def recover_cached_reports(
     try:
         pending = _runtime_request(runtime_url, child_key, "/vorax/cycle/pending")
     except Exception as exc:
-        print("cached_report_scan_unavailable=" + type(exc).__name__)
-        return 0
+        raise NetworkError("Runtime pending-report scan failed: " + _error_summary(exc)) from exc
 
     recovered = 0
     assignments = pending.get("pending_reports", [])
@@ -199,7 +205,7 @@ def recover_cached_reports(
             except Exception as exc:
                 print(
                     "cached_report_delivery_pending cycle=" + pending_cycle
-                    + " hunter=" + hunter_id + " reason=" + type(exc).__name__
+                    + " hunter=" + hunter_id + " reason=" + _error_summary(exc)
                 )
             break
     # Reconcile every non-terminal ISO-week manifest after report downloads. This
@@ -221,7 +227,7 @@ def recover_cached_reports(
                     f"reconciled cycle={cycle} status={result.get('status')}"
                 )
             except Exception as exc:
-                print("cycle_reconcile_pending cycle=" + cycle + " reason=" + type(exc).__name__)
+                print("cycle_reconcile_pending cycle=" + cycle + " reason=" + _error_summary(exc))
     return recovered
 
 
@@ -365,8 +371,8 @@ def dispatch_hunter(
                 },
             )
         except Exception as status_exc:
-            print("hunter_failure_status_delivery_pending=" + type(status_exc).__name__)
-        print("hunter_dispatch_failed=" + hunter_id + " reason=" + type(exc).__name__)
+            print("hunter_failure_status_delivery_pending=" + _error_summary(status_exc))
+        print("hunter_dispatch_failed=" + hunter_id + " reason=" + _error_summary(exc))
         return False
 
 
@@ -398,14 +404,44 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory(prefix="vorax-weekly-") as temp:
         temp_root = Path(temp)
-        recovered = recover_cached_reports(runtime_url, child_key, username, cycle_id, temp_root)
-        print(f"recovered_cached_reports={recovered}")
 
-        # Do not dispatch new work unless Runtime explicitly confirms its Vault,
-        # Home metadata and required gateway credentials are ready.
-        runtime_health = _runtime_request(runtime_url, child_key, "/health")
-        if runtime_health.get("service") != "runtime" or runtime_health.get("ready") is not True:
-            raise SystemExit("Runtime is not ready; no new Kaggle hunters were launched.")
+        # /health is intentionally read-only and public. Check it before using
+        # authenticated Child routes so infrastructure/readiness failures are
+        # distinguished from an invalid or blocked Child credential.
+        try:
+            runtime_health = request_json(
+                runtime_url + "/health",
+                timeout=20,
+                attempts=2,
+            )
+        except Exception as exc:
+            raise SystemExit(
+                "Runtime public health preflight failed; no Hunter was launched: "
+                + _error_summary(exc)
+            )
+        if runtime_health.get("service") != "runtime":
+            raise SystemExit("Runtime health identity mismatch; no Hunter was launched.")
+        if runtime_health.get("ready") is not True:
+            readiness = runtime_health.get("required_secrets", {})
+            raise SystemExit(
+                "Runtime is not ready; no Hunter was launched. "
+                + json.dumps({
+                    "required_secrets": readiness,
+                    "home_index": runtime_health.get("home_index"),
+                    "vault": (runtime_health.get("vault") or {}).get("status"),
+                }, sort_keys=True)[:1000]
+            )
+
+        # A 403 from this authenticated endpoint now specifically points to
+        # Child ID/key mismatch or an explicit Runtime block policy.
+        try:
+            recovered = recover_cached_reports(runtime_url, child_key, username, cycle_id, temp_root)
+        except Exception as exc:
+            raise SystemExit(
+                "Runtime Child authorization preflight failed; no Hunter was launched: "
+                + _error_summary(exc)
+            )
+        print(f"recovered_cached_reports={recovered}")
 
         # Start or resume the current ISO week. This creates no learning itself.
         try:
@@ -417,7 +453,7 @@ def main() -> int:
                 home_issue_url=github_issue_url,
             )
         except Exception as exc:
-            raise SystemExit("Runtime cycle start failed; no Kaggle kernels were launched: " + type(exc).__name__)
+            raise SystemExit("Runtime cycle start failed; no Kaggle kernels were launched: " + _error_summary(exc))
 
         manifest = response.get("manifest") or {}
         cycle_status = response.get("status") or manifest.get("status")
@@ -433,7 +469,7 @@ def main() -> int:
         try:
             queue = _runtime_request(runtime_url, child_key, "/vorax/cycle/pending")
         except Exception as exc:
-            raise SystemExit("Runtime work queue could not be read: " + type(exc).__name__)
+            raise SystemExit("Runtime work queue could not be read: " + _error_summary(exc))
         queued = queue.get("queued_hunters", [])
         if not isinstance(queued, list):
             raise SystemExit("Runtime returned an invalid queued-hunter list")
