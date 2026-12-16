@@ -844,6 +844,8 @@ def recover_failed_cycle(
         raise WeeklyCycleError("Failed cycle has no hunter assignments to recover")
     if any(item.get("status") not in {"failed", "timed_out"} for item in assignments):
         raise WeeklyCycleError("Recovery requires every Hunter assignment to be terminally failed")
+    if any(item.get("attempt") != 1 for item in assignments):
+        raise WeeklyCycleError("Recovery is available only after the original bounded retry has been exhausted")
     updated = json.loads(json.dumps(manifest))
     current = now or utc_now()
     if current.tzinfo is None:
