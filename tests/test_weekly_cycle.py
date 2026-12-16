@@ -245,6 +245,7 @@ class WeeklyCycleTests(unittest.TestCase):
         manifest["hunter_assignments"][0]["status"] = "failed"
         with self.assertRaises(WeeklyCycleError):
             recover_failed_cycle(manifest, reason="fixed", now=now)
+        manifest["hunter_assignments"][0]["attempt"] = 1
         recovered = recover_failed_cycle(
             manifest, reason="Verified infrastructure repair and successful preflight", now=now
         )
