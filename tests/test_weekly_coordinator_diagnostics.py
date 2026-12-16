@@ -57,8 +57,6 @@ class HunterAttemptCompatibilityTests(unittest.TestCase):
                 self.assertTrue(_valid_hunter_attempt(attempt))
 
     def test_attempt_values_outside_bounded_recovery_are_rejected(self):
-        from scripts.vorax.weekly_coordinator import _valid_hunter_attempt
-
         for attempt in (-1, 3, True, "2", 2.0, None):
             with self.subTest(attempt=attempt):
                 self.assertFalse(_valid_hunter_attempt(attempt))
