@@ -25,12 +25,21 @@ if str(REPO_ROOT) not in sys.path:
 
 from vorax.network import NetworkError, request_json
 from vorax.scheduler import start_runtime_cycle
-from vorax.weekly_cycle import HUNTER_SLICES, current_cycle_id
+from vorax.weekly_cycle import HUNTER_SLICES, MAX_HUNTER_ATTEMPT, current_cycle_id
 
 HOME_REPO = "musombi123/Revelacode123"
 DEFAULT_RUNTIME = "https://musombi-vorax-runtime-service.hf.space"
 HUNTER_TIMEOUT_SECONDS = 7200
 KAGGLE_PUSH_TIMEOUT_SECONDS = 180
+
+
+def _valid_hunter_attempt(value: object) -> bool:
+    """Accept only the original attempt, bounded retry, and authorized recovery."""
+    return (
+        not isinstance(value, bool)
+        and isinstance(value, int)
+        and 0 <= value <= MAX_HUNTER_ATTEMPT
+    )
 
 def _safe_diagnostic_text(value: object, *, secrets: tuple[str, ...] = ()) -> str:
     """Return bounded subprocess diagnostics with credentials and token-like values redacted."""
@@ -163,8 +172,7 @@ def recover_cached_reports(
             or not isinstance(discovery_slice, str)
             or hunter_id not in {"hunter-1", "hunter-2", "hunter-3"}
             or discovery_slice not in {"text-docs", "vision-audio", "video-tools"}
-            or isinstance(attempt, bool)
-            or attempt not in {0, 1}
+            or not _valid_hunter_attempt(attempt)
         ):
             continue
         kernel_ref = _kernel_ref(username, discovery_slice, pending_cycle, attempt)
@@ -556,9 +564,22 @@ def main() -> int:
                 not isinstance(queued_cycle, str)
                 or hunter_id not in {"hunter-1", "hunter-2", "hunter-3"}
                 or discovery_slice not in {"text-docs", "vision-audio", "video-tools"}
-                or isinstance(attempt, bool)
-                or attempt not in {0, 1}
+                or not _valid_hunter_attempt(attempt)
             ):
+                rejected_hunter = hunter_id if isinstance(hunter_id, str) else "unknown"
+                if not _valid_hunter_attempt(attempt):
+                    rejection_reason = "unsupported_attempt"
+                elif hunter_id not in {"hunter-1", "hunter-2", "hunter-3"}:
+                    rejection_reason = "unsupported_hunter"
+                elif discovery_slice not in {"text-docs", "vision-audio", "video-tools"}:
+                    rejection_reason = "unsupported_discovery_slice"
+                else:
+                    rejection_reason = "invalid_cycle_id"
+                print(
+                    f"hunter_assignment_rejected={rejected_hunter} "
+                    f"cycle={queued_cycle if isinstance(queued_cycle, str) else 'invalid'} "
+                    f"reason={rejection_reason}"
+                )
                 results.append(False)
                 continue
             curriculum_task = assignment.get("curriculum_task")
