@@ -221,6 +221,11 @@ class WeeklyCycleTests(unittest.TestCase):
             )
         manifest["status"] = "failed"
         manifest["retry_count"] = 1
+        for assignment in manifest["hunter_assignments"]:
+            assignment["attempt"] = 1
+            assignment["report_path"] = (
+                f"reports/weekly/hunters/2026-W51/{assignment['hunter_id']}-attempt-1.json"
+            )
         recovered = recover_failed_cycle(
             manifest,
             reason="Kaggle runner dependency was repaired and preflight now passes",
@@ -228,7 +233,7 @@ class WeeklyCycleTests(unittest.TestCase):
         )
         self.assertEqual(recovered["status"], "discovering")
         self.assertEqual(recovered["recovery_generation"], 1)
-        self.assertEqual(recovered["recovery_history"][0]["assignments"][0]["attempt"], 0)
+        self.assertEqual(recovered["recovery_history"][0]["assignments"][0]["attempt"], 1)
         self.assertEqual(recovered["hunter_assignments"][0]["attempt"], 2)
         self.assertIn("attempt-2", recovered["hunter_assignments"][0]["report_path"])
         self.assertEqual(recovered["retry_count"], 1)
