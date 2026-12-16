@@ -5,6 +5,20 @@ on:
     - cron: "0 2 * * 1"
     - cron: "0 3 * * *"
   workflow_dispatch:
+    inputs:
+      recover_cycle:
+        description: "Authorize one bounded recovery generation for a terminally failed cycle"
+        required: false
+        default: false
+        type: boolean
+      recovery_cycle_id:
+        description: "Existing failed ISO week cycle ID, e.g. 2026-W51"
+        required: false
+        type: string
+      recovery_reason:
+        description: "Describe the repaired infrastructure and successful preflight"
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -32,6 +46,55 @@ jobs:
 
       - name: Verify Kaggle CLI dependencies
         run: python -c "import six; from kaggle.api.kaggle_api_extended import KaggleApi; print('Kaggle CLI imports verified')"
+
+      - name: Request separately authorized cycle recovery
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.recover_cycle }}
+        env:
+          VORAX_RUNTIME_URL: ${{ vars.VORAX_RUNTIME_URL || 'https://musombi-vorax-runtime-service.hf.space' }}
+          VORAX_CHILD_ID: ${{ vars.VORAX_CHILD_ID || 'kaggle-child' }}
+          VORAX_KAGGLE_CHILD_API_KEY: ${{ secrets.VORAX_KAGGLE_CHILD_API_KEY }}
+          VORAX_RECOVERY_APPROVAL_KEY: ${{ secrets.VORAX_RECOVERY_APPROVAL_KEY }}
+          VORAX_RECOVERY_CYCLE_ID: ${{ inputs.recovery_cycle_id }}
+          VORAX_RECOVERY_REASON: ${{ inputs.recovery_reason }}
+        run: |
+          python - <<'PY'
+          import json, os, urllib.error, urllib.request
+
+          required = (
+              "VORAX_KAGGLE_CHILD_API_KEY",
+              "VORAX_RECOVERY_APPROVAL_KEY",
+              "VORAX_RECOVERY_CYCLE_ID",
+              "VORAX_RECOVERY_REASON",
+          )
+          missing = [name for name in required if not os.environ.get(name, "").strip()]
+          if missing:
+              raise SystemExit("Recovery configuration is incomplete: " + ", ".join(missing))
+
+          payload = {
+              "cycle_id": os.environ["VORAX_RECOVERY_CYCLE_ID"].strip(),
+              "reason": os.environ["VORAX_RECOVERY_REASON"].strip(),
+              "approval_key": os.environ["VORAX_RECOVERY_APPROVAL_KEY"],
+          }
+          request = urllib.request.Request(
+              os.environ["VORAX_RUNTIME_URL"].rstrip("/") + "/vorax/cycle/recover",
+              data=json.dumps(payload).encode("utf-8"),
+              headers={
+                  "Content-Type": "application/json",
+                  "x-child-id": os.environ.get("VORAX_CHILD_ID", "kaggle-child"),
+                  "x-child-key": os.environ["VORAX_KAGGLE_CHILD_API_KEY"],
+              },
+              method="POST",
+          )
+          try:
+              with urllib.request.urlopen(request, timeout=45) as response:
+                  result = json.loads(response.read().decode("utf-8"))
+          except urllib.error.HTTPError as exc:
+              detail = exc.read(4096).decode("utf-8", errors="replace")
+              raise SystemExit(f"Runtime recovery rejected (HTTP {exc.code}): {detail}")
+          print("Recovery generation accepted:", result.get("status"))
+          print("Cycle:", payload["cycle_id"])
+          print("Generation:", result.get("manifest", {}).get("recovery_generation"))
+          PY
 
       - name: Coordinate weekly cycle and Hunter Mesh
         env:
