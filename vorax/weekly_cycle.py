@@ -18,6 +18,8 @@ COUNT_FIELDS = (
     "added_count",
     "rejected_count",
 )
+MAX_HUNTER_ATTEMPT = 2
+
 HUNTER_SLICES = (
     ("hunter-1", "text-docs"),
     ("hunter-2", "vision-audio"),
@@ -730,7 +732,7 @@ def validate_hunter_report(report: dict, *, cycle_id: str, hunter_id: str, disco
     state = normalized.get("status", "completed")
     if state not in {"completed", "failed"}:
         raise WeeklyCycleError("Hunter report status must be completed or failed")
-    if isinstance(attempt, bool) or not isinstance(attempt, int) or attempt not in (0, 1, 2):
+    if isinstance(attempt, bool) or not isinstance(attempt, int) or attempt < 0 or attempt > MAX_HUNTER_ATTEMPT:
         raise WeeklyCycleError("Hunter attempt must be between 0 and 2")
     normalized["status"] = state
     normalized["attempt"] = attempt
@@ -868,7 +870,7 @@ def recover_failed_cycle(
     updated["retry_after"] = None
     for assignment in updated["hunter_assignments"]:
         assignment["attempt"] = int(assignment.get("attempt", 0)) + 1
-        if assignment["attempt"] > 2:
+        if assignment["attempt"] > MAX_HUNTER_ATTEMPT:
             raise WeeklyCycleError("Recovery would exceed the maximum Hunter attempt number")
         assignment["status"] = "queued"
         assignment["deadline_at"] = timestamp(current + timedelta(hours=2))
