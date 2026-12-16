@@ -13,6 +13,16 @@ SPEC.loader.exec_module(connector)
 
 
 class KaggleLearningConnectorTests(unittest.TestCase):
+    def test_bounded_recovery_attempt_is_accepted_by_standalone_connector(self):
+        for attempt in (0, 1, 2):
+            with self.subTest(attempt=attempt):
+                self.assertTrue(connector._valid_hunter_attempt(attempt))
+
+    def test_connector_rejects_attempts_outside_bounded_recovery(self):
+        for attempt in (-1, 3, True, "2", 2.0, None):
+            with self.subTest(attempt=attempt):
+                self.assertFalse(connector._valid_hunter_attempt(attempt))
+
     def test_task_input_prefers_explicit_cli_then_environment_then_optional_secret(self):
         self.assertEqual(
             connector.resolve_task_input("  cli task  ", "environment task", "secret task"),

@@ -1,5 +1,11 @@
 """Regression tests for safe VORAX Hunter dispatch diagnostics."""
-from scripts.vorax_weekly_coordinator import _error_summary, _safe_diagnostic_text
+import unittest
+
+from scripts.vorax_weekly_coordinator import (
+    _error_summary,
+    _safe_diagnostic_text,
+    _valid_hunter_attempt,
+)
 
 
 def test_dispatch_diagnostics_preserve_useful_error_and_redact_credentials():
@@ -42,3 +48,15 @@ def test_diagnostic_output_is_bounded():
     safe = _safe_diagnostic_text("x" * 900)
 
     assert len(safe) == 500
+
+
+class HunterAttemptCompatibilityTests(unittest.TestCase):
+    def test_original_retry_and_operator_recovery_attempts_are_dispatchable(self):
+        for attempt in (0, 1, 2):
+            with self.subTest(attempt=attempt):
+                self.assertTrue(_valid_hunter_attempt(attempt))
+
+    def test_attempt_values_outside_bounded_recovery_are_rejected(self):
+        for attempt in (-1, 3, True, "2", 2.0, None):
+            with self.subTest(attempt=attempt):
+                self.assertFalse(_valid_hunter_attempt(attempt))
