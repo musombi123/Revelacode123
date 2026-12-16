@@ -9,6 +9,7 @@ from vorax.weekly_cycle import (
     build_cycle_manifest,
     current_cycle_id,
     prepare_cycle_retry,
+    recover_failed_cycle,
     select_weekly_curriculum_task,
     update_hunter_assignment,
     validate_candidate_for_curriculum,
@@ -209,6 +210,49 @@ class WeeklyCycleTests(unittest.TestCase):
         retried = prepare_cycle_retry(manifest, now=now + timedelta(hours=24))
         retried = update_hunter_assignment(retried, "hunter-1", status="failed", now=now + timedelta(hours=25))
         self.assertEqual(retried["status"], "failed")
+
+    def test_operator_recovery_preserves_failed_attempt_and_queues_new_attempt(self):
+        now = datetime(2026, 12, 16, tzinfo=timezone.utc)
+        manifest = build_cycle_manifest("2026-W51", now=now, hunter_count=2)
+        for assignment in list(manifest["hunter_assignments"]):
+            manifest = update_hunter_assignment(
+                manifest, assignment["hunter_id"], status="failed",
+                reason="Kaggle dispatch failed after dependency preflight", now=now,
+            )
+        manifest["status"] = "failed"
+        manifest["retry_count"] = 1
+        for assignment in manifest["hunter_assignments"]:
+            assignment["attempt"] = 1
+            assignment["report_path"] = (
+                f"reports/weekly/hunters/2026-W51/{assignment['hunter_id']}-attempt-1.json"
+            )
+        recovered = recover_failed_cycle(
+            manifest,
+            reason="Kaggle runner dependency was repaired and preflight now passes",
+            now=now + timedelta(minutes=1),
+        )
+        self.assertEqual(recovered["status"], "discovering")
+        self.assertEqual(recovered["recovery_generation"], 1)
+        self.assertEqual(recovered["recovery_history"][0]["assignments"][0]["attempt"], 1)
+        self.assertEqual(recovered["hunter_assignments"][0]["attempt"], 2)
+        self.assertIn("attempt-2", recovered["hunter_assignments"][0]["report_path"])
+        self.assertEqual(recovered["retry_count"], 1)
+
+    def test_operator_recovery_is_bounded_and_requires_reason(self):
+        now = datetime(2026, 12, 16, tzinfo=timezone.utc)
+        manifest = build_cycle_manifest("2026-W51", now=now, hunter_count=1)
+        manifest["status"] = "failed"
+        manifest["hunter_assignments"][0]["status"] = "failed"
+        with self.assertRaises(WeeklyCycleError):
+            recover_failed_cycle(manifest, reason="fixed", now=now)
+        manifest["hunter_assignments"][0]["attempt"] = 1
+        recovered = recover_failed_cycle(
+            manifest, reason="Verified infrastructure repair and successful preflight", now=now
+        )
+        with self.assertRaises(WeeklyCycleError):
+            recover_failed_cycle(
+                recovered, reason="Another recovery should not be permitted", now=now
+            )
 
     def test_aggregate_report_preserves_missing_x_and_failure_reasons(self):
         manifest = build_cycle_manifest("2026-W48", hunter_count=2)
