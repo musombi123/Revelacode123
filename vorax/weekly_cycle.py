@@ -730,8 +730,8 @@ def validate_hunter_report(report: dict, *, cycle_id: str, hunter_id: str, disco
     state = normalized.get("status", "completed")
     if state not in {"completed", "failed"}:
         raise WeeklyCycleError("Hunter report status must be completed or failed")
-    if isinstance(attempt, bool) or not isinstance(attempt, int) or attempt not in (0, 1):
-        raise WeeklyCycleError("Hunter attempt must be 0 or 1")
+    if isinstance(attempt, bool) or not isinstance(attempt, int) or attempt not in (0, 1, 2):
+        raise WeeklyCycleError("Hunter attempt must be between 0 and 2")
     normalized["status"] = state
     normalized["attempt"] = attempt
     normalized["cycle_id"] = cycle_id
@@ -818,6 +818,64 @@ def prepare_cycle_retry(manifest: dict, *, now: datetime | None = None) -> dict:
                 f"reports/weekly/hunters/{updated['cycle_id']}/"
                 f"{assignment['hunter_id']}-attempt-{assignment['attempt']}.json"
             )
+    return updated
+
+
+def recover_failed_cycle(
+    manifest: dict,
+    *,
+    reason: str,
+    now: datetime | None = None,
+) -> dict:
+    """Create one separately audited recovery generation after operator-authorized repair.
+
+    The caller must authenticate the operator approval. This pure transition deliberately
+    does not infer that a failure was infrastructural from free-form error text.
+    """
+    if not isinstance(manifest, dict) or manifest.get("status") != "failed":
+        raise WeeklyCycleError("Only a terminally failed cycle can be recovered")
+    if not isinstance(reason, str) or len(reason.strip()) < 20:
+        raise WeeklyCycleError("A specific recovery reason of at least 20 characters is required")
+    generation = manifest.get("recovery_generation", 0)
+    if isinstance(generation, bool) or not isinstance(generation, int) or generation >= 1:
+        raise WeeklyCycleError("The bounded recovery generation has already been used")
+    assignments = manifest.get("hunter_assignments")
+    if not isinstance(assignments, list) or not assignments:
+        raise WeeklyCycleError("Failed cycle has no hunter assignments to recover")
+    if any(item.get("status") not in {"failed", "timed_out"} for item in assignments):
+        raise WeeklyCycleError("Recovery requires every Hunter assignment to be terminally failed")
+    updated = json.loads(json.dumps(manifest))
+    current = now or utc_now()
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    previous = {
+        "generation": generation,
+        "status": manifest.get("status"),
+        "recorded_at": timestamp(current),
+        "reason": reason.strip()[:500],
+        "assignments": [
+            {key: item.get(key) for key in ("hunter_id", "status", "attempt", "reason", "report_path", "report_sha256")}
+            for item in assignments
+        ],
+    }
+    updated.setdefault("recovery_history", []).append(previous)
+    updated["recovery_generation"] = generation + 1
+    updated["recovery_authorized_at"] = timestamp(current)
+    updated["recovery_reason"] = reason.strip()[:500]
+    updated["status"] = "discovering"
+    updated["retry_after"] = None
+    for assignment in updated["hunter_assignments"]:
+        assignment["attempt"] = int(assignment.get("attempt", 0)) + 1
+        if assignment["attempt"] > 2:
+            raise WeeklyCycleError("Recovery would exceed the maximum Hunter attempt number")
+        assignment["status"] = "queued"
+        assignment["deadline_at"] = timestamp(current + timedelta(hours=2))
+        assignment["report_path"] = (
+            f"reports/weekly/hunters/{updated['cycle_id']}/"
+            f"{assignment['hunter_id']}-attempt-{assignment['attempt']}.json"
+        )
+        assignment.pop("reason", None)
+        assignment.pop("report_sha256", None)
     return updated
 
 
