@@ -28,7 +28,10 @@ jobs:
           python-version: "3.12"
 
       - name: Install Kaggle command-line client
-        run: python -m pip install --disable-pip-version-check "kaggle>=1.8.0"
+        run: python -m pip install --disable-pip-version-check six "kaggle>=1.8.0"
+
+      - name: Verify Kaggle CLI dependencies
+        run: python -c "import six; from kaggle.api.kaggle_api_extended import KaggleApi; print('Kaggle CLI imports verified')"
 
       - name: Coordinate weekly cycle and Hunter Mesh
         env:
