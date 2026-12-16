@@ -38,6 +38,7 @@ CHILD_ID = "kaggle-child"
 REPORT_PATH = Path(os.getenv("VORAX_REPORT_PATH", "/kaggle/working/vorax-learning-report.json"))
 INDEX_VERSION = "vorax-home-method-index/v1"
 MAX_HUNTER_SECONDS = 7200
+MAX_HUNTER_ATTEMPT = 2
 SLICE_QUERIES = {
     "text-docs": "text generation document processing forms extraction",
     "vision-audio": "image understanding vision language audio speech recognition",
@@ -498,6 +499,11 @@ def assess_discovered_capabilities(items: list[dict]) -> tuple[list[dict], int]:
     return assessments, understood
 
 
+def _valid_hunter_attempt(value: object) -> bool:
+    """Keep the standalone Kaggle connector aligned with bounded Runtime recovery."""
+    return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= MAX_HUNTER_ATTEMPT
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run a bounded VORAX learning or weekly hunter pass.")
     parser.add_argument("--task", default="")
@@ -524,8 +530,8 @@ def main() -> int:
         raise ConnectorError("Weekly hunter mode requires --cycle-id, --hunter-id and --hunter-slice")
     if cycle_mode and args.hunter_id not in {"hunter-1", "hunter-2", "hunter-3"}:
         raise ConnectorError("Unknown weekly hunter ID")
-    if cycle_mode and args.attempt not in {0, 1}:
-        raise ConnectorError("Weekly hunter attempt must be 0 or 1")
+    if cycle_mode and not _valid_hunter_attempt(args.attempt):
+        raise ConnectorError("Weekly hunter attempt must be between 0 and 2")
     if cycle_mode and (
         (args.hunter_id == "hunter-1" and args.hunter_slice != "text-docs")
         or (args.hunter_id == "hunter-2" and args.hunter_slice != "vision-audio")
