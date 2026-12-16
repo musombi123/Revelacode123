@@ -59,6 +59,7 @@ from .weekly_cycle import (
     aggregate_hunter_reports,
     build_cycle_manifest,
     prepare_cycle_retry,
+    recover_failed_cycle,
     update_hunter_assignment,
     validate_hunter_report,
     validate_candidate_for_curriculum,
@@ -1178,6 +1179,48 @@ def start_weekly_cycle(
         weights_downloaded=False,
     )
     return {"status": manifest["status"], "manifest": manifest, "vault": receipt, "teacher_peer": peer, "reused": False}
+
+@app.post("/vorax/cycle/recover")
+def recover_terminal_weekly_cycle(
+    body: dict,
+    x_child_id: str | None = Header(default=None, alias="x-child-id"),
+    x_child_key: str | None = Header(default=None, alias="x-child-key"),
+):
+    """Operator-authorized, one-time recovery; the failed generation remains in history."""
+    child_id = _require_child(x_child_id, x_child_key)
+    approval_key = os.getenv("VORAX_RECOVERY_APPROVAL_KEY", "").strip()
+    supplied_key = body.get("approval_key")
+    if not approval_key:
+        raise HTTPException(503, "VORAX_RECOVERY_APPROVAL_KEY is not configured")
+    if not isinstance(supplied_key, str) or not hmac.compare_digest(supplied_key, approval_key):
+        raise HTTPException(403, "Separate operator recovery approval is required")
+    cycle_id = body.get("cycle_id")
+    reason = body.get("reason")
+    try:
+        validate_cycle_id(cycle_id)
+        manifest = read_weekly_cycle_manifest(cycle_id)
+        if not manifest:
+            raise HTTPException(404, "Weekly cycle was not found")
+        recovered = recover_failed_cycle(manifest, reason=reason)
+        peer = TEACHER_MONITOR.check_once()
+        if peer.get("live") is not True:
+            recovered["status"] = "paused_teacher"
+            recovered["pause_reason"] = "teacher_gateway_unavailable"
+        receipt = write_weekly_cycle_manifest(recovered)
+    except WeeklyCycleError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except VaultError as exc:
+        raise HTTPException(503, "Runtime could not persist the recovery generation") from exc
+    _log(
+        "weekly_cycle_recovery_authorized",
+        child_id=child_id,
+        cycle_id=cycle_id,
+        recovery_generation=recovered["recovery_generation"],
+        hunter_count=len(recovered["hunter_assignments"]),
+        teacher_live=peer.get("live") is True,
+    )
+    return {"status": recovered["status"], "manifest": recovered, "vault": receipt, "teacher_peer": peer}
+
 
 @app.get("/vorax/cycle/pending")
 def list_pending_hunter_reports(
